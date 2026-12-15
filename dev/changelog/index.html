@@ -589,6 +589,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Unreleased">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#security" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -816,6 +833,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Unreleased">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#security" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Security
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -977,6 +1011,24 @@ may still change config keys, the Python API and the SQLite schema.</p>
 <h2 id="unreleased"><a href="https://github.com/adithyapathipaka/OpsSignal/compare/v1.0.0-beta.3...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
 <p>Changes merged to <code>main</code> that are not in a release yet. They will ship in
 the next tag.</p>
+<h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>YAML parser replaced:</strong> config files are now read with
+  <a href="https://crates.io/crates/serde-saphyr"><code>serde-saphyr</code></a>, a maintained
+  pure-Rust parser, instead of the deprecated <code>serde_yaml</code> and its C-to-Rust
+  <code>unsafe-libyaml</code> port (RUSTSEC-2024-0449, no longer ignored in
+  <code>deny.toml</code>). Files mean the same thing as before: <code>yes</code>/<code>no</code>/<code>on</code>/<code>off</code>
+  and <code>017</code> stay strings, <code>&lt;&lt;</code> is not a merge key, duplicate keys and unknown
+  <code>!tags</code> are errors, and <code>${VAR}</code> and secret placeholders work as before.
+  Parse errors give a line and column but never quote the file, which may
+  hold an inline token.</li>
+<li><strong>Dependency security updates</strong> for advisories published since
+  <code>1.0.0-beta.3</code>: <code>rusqlite</code> 0.31 -&gt; 0.41, which bundles SQLite 3.54
+  (CVE-2026-119375, RUSTSEC-2026-0459), and <code>lettre</code> 0.11.26 (SMTP command
+  and header injection, STARTTLS reply injection and DoS fixes). Also
+  updated: <code>serde_json</code> 1.0.157, <code>url</code> 2.5.9, <code>quinn-udp</code> 0.5.16 and
+  <code>tokio</code> 1.54. No API or config changes.</li>
+</ul>
 <h2 id="100-beta3-2026-11-02"><a href="https://github.com/adithyapathipaka/OpsSignal/compare/v1.0.0-beta.2...v1.0.0-beta.3">1.0.0-beta.3</a> - 2026-11-02<a class="headerlink" href="#100-beta3-2026-11-02" title="Permanent link">&para;</a></h2>
 <p>Third beta: close the loop on an alert, batch noisy runs into one message,
 and find out whether a signal was delivered. Configs written for
