@@ -24,6 +24,12 @@ the next tag.
   `!tags` are errors, and `${VAR}` and secret placeholders work as before.
   Parse errors give a line and column but never quote the file, which may
   hold an inline token.
+- **Dependency security updates** for advisories published since
+  `1.0.0-beta.3`: `rusqlite` 0.31 -> 0.41, which bundles SQLite 3.54
+  (CVE-2026-119375, RUSTSEC-2026-0459), and `lettre` 0.11.26 (SMTP command
+  and header injection, STARTTLS reply injection and DoS fixes). Also
+  updated: `serde_json` 1.0.157, `url` 2.5.9, `quinn-udp` 0.5.16 and
+  `tokio` 1.54. No API or config changes.
 
 ## [1.0.0-beta.3] - 2026-11-02
 
