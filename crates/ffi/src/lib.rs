@@ -10,6 +10,7 @@
 //! The macro below is the only sanctioned way to define an FFI entry
 //! point in this crate. Do not write a raw `extern "C" fn` elsewhere.
 
+use opssignal_core::replay::ReplayOptions;
 use opssignal_core::SignalClient;
 use std::ffi::{c_char, CStr, CString};
 use std::panic;
@@ -125,6 +126,55 @@ pub unsafe extern "C" fn signal_send(
         let json = serde_json::to_string(&report)
             .map_err(|e| format!("could not encode the delivery result: {e}"))?;
         let json = CString::new(json).map_err(|e| format!("delivery result: {e}"))?;
+        unsafe { *result_json = json.into_raw() };
+        Ok(())
+    })
+}
+
+/// Delivers the signals that a crashed or killed process left
+/// unfinished in the SQLite file, waiting up to `timeout_ms`, and writes
+/// a JSON report to `*result_json`:
+///
+/// ```json
+/// {"replayed": [{"signal_id": "...", "status": "delivered", ...}],
+///  "too_old": 0}
+/// ```
+///
+/// Each entry of `replayed` has the shape `signal_send` returns.
+/// `options_json` may be null for the defaults, or a JSON object with
+/// any of `older_than` (default `"5m"`), `max_age` (`"1d"`),
+/// `include_failed` (`false`) and `limit` (`100`); durations take `30s`,
+/// `10m`, `2h`, `1d` or a number of seconds. Free a non-null
+/// `*result_json` with `signal_free_string`. Added in v1.0.0-beta.4.
+///
+/// # Safety
+/// `options_json` must be null or a valid, null-terminated C string.
+/// `result_json` follows the rules of [`signal_send`].
+#[no_mangle]
+pub unsafe extern "C" fn signal_replay(
+    options_json: *const c_char,
+    timeout_ms: u64,
+    result_json: *mut *mut c_char,
+) -> CResult {
+    guarded(|| {
+        if result_json.is_null() {
+            return Err("result_json pointer is null".to_string());
+        }
+        unsafe { *result_json = std::ptr::null_mut() };
+        let opts: ReplayOptions = if options_json.is_null() {
+            ReplayOptions::default()
+        } else {
+            let text = unsafe { CStr::from_ptr(options_json) }
+                .to_str()
+                .map_err(|e| format!("invalid UTF-8 in replay options: {e}"))?;
+            serde_json::from_str(text).map_err(|e| format!("invalid replay options: {e}"))?
+        };
+        let report = client()?
+            .replay(&opts, Duration::from_millis(timeout_ms))
+            .map_err(|e| format!("replay failed: {e}"))?;
+        let json = serde_json::to_string(&report)
+            .map_err(|e| format!("could not encode the replay report: {e}"))?;
+        let json = CString::new(json).map_err(|e| format!("replay report: {e}"))?;
         unsafe { *result_json = json.into_raw() };
         Ok(())
     })
@@ -346,5 +396,33 @@ mod tests {
             .as_str()
             .is_some_and(|id| id.len() == 36));
         assert!(report["dedup_key"].is_string());
+
+        // Nothing is old enough to replay; the report says so.
+        let opts = CString::new(r#"{"older_than": "1h"}"#).expect("options");
+        let mut out: *mut c_char = std::ptr::null_mut();
+        assert!(unsafe { signal_replay(opts.as_ptr(), 5_000, &mut out) }.success);
+        let json = unsafe { CStr::from_ptr(out) }
+            .to_str()
+            .expect("UTF-8")
+            .to_owned();
+        unsafe { signal_free_string(out) };
+        let report: serde_json::Value = serde_json::from_str(&json).expect("report is JSON");
+        assert_eq!(report["replayed"], serde_json::json!([]));
+        assert_eq!(report["too_old"], 0);
+    }
+
+    #[test]
+    fn replay_with_bad_options_is_an_error_without_a_result() {
+        let opts = CString::new(r#"{"older_than": "soon"}"#).expect("options");
+        let mut out: *mut c_char = std::ptr::dangling_mut();
+        let result = unsafe { signal_replay(opts.as_ptr(), 1_000, &mut out) };
+        assert!(take_error(result).contains("invalid replay options"));
+        assert!(out.is_null());
+    }
+
+    #[test]
+    fn replay_with_null_result_pointer_is_an_error_not_a_crash() {
+        let result = unsafe { signal_replay(std::ptr::null(), 1_000, std::ptr::null_mut()) };
+        assert!(take_error(result).contains("result_json pointer is null"));
     }
 }

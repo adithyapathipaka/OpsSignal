@@ -3,12 +3,17 @@
 use clap::{Args, Parser, Subcommand};
 use opssignal_core::config::Config;
 use opssignal_core::delivery::{DeliveryResult, DeliveryStatus};
+use opssignal_core::replay::ReplayOptions;
+use opssignal_core::routing::Window;
 use opssignal_core::signal::{Action, Severity, Signal, SignalError, SignalInput};
 use opssignal_core::source::{ConfigSource, LoadOptions};
 use opssignal_core::{Pipeline, SignalClient};
 use std::time::Duration;
 
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `replay` keeps sending; signals not reached are left for
+/// the next run.
+const REPLAY_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Parser)]
 #[command(name = "signal", version, about = "Operational signal SDK CLI")]
@@ -41,6 +46,24 @@ enum Commands {
     Acknowledge(LifecycleArgs),
     /// Resolve the alert with a dedup key on the providers holding it.
     Resolve(LifecycleArgs),
+    /// Deliver the signals a crashed or killed process left unfinished
+    /// in the SQLite file (still pending, or held for a digest that
+    /// never went out), skipping providers that already have them. Safe
+    /// to run from cron next to other processes sharing the file.
+    Replay {
+        /// Only signals stored at least this long ago (30s, 10m, 2h, 1d).
+        #[arg(long = "older-than", default_value = "5m")]
+        older_than: Window,
+        /// Leave signals stored longer ago than this.
+        #[arg(long = "max-age", default_value = "1d")]
+        max_age: Window,
+        /// Also retry signals whose delivery failed or was partial.
+        #[arg(long)]
+        failed: bool,
+        /// At most this many signals, oldest first.
+        #[arg(long, default_value_t = opssignal_core::replay::DEFAULT_LIMIT)]
+        limit: usize,
+    },
     /// Print what each provider would be sent for a signal, as JSON,
     /// without sending or recording it. For checking message templates.
     Preview {
@@ -171,6 +194,35 @@ fn main() {
         }
         Commands::Resolve(alert) => {
             lifecycle(cli.config.as_deref(), alert.into_input(Action::Resolve))
+        }
+        Commands::Replay {
+            older_than,
+            max_age,
+            failed,
+            limit,
+        } => {
+            let client = build_client(cli.config.as_deref()).unwrap_or_else(|e| fail(&e));
+            let opts = ReplayOptions {
+                older_than: older_than.0,
+                max_age: max_age.0,
+                include_failed: failed,
+                limit,
+            };
+            let replay = client
+                .replay(&opts, REPLAY_TIMEOUT)
+                .unwrap_or_else(|e| fail(&e));
+            let mut results: Vec<DeliveryResult> =
+                replay.replayed.into_iter().map(|r| r.result).collect();
+            let replayed = results.len();
+            results.extend(client.flush_groups(NOTIFY_TIMEOUT));
+            eprintln!("replayed {replayed} signal(s)");
+            if replay.too_old > 0 {
+                eprintln!(
+                    "left {} unfinished signal(s) older than {max_age}",
+                    replay.too_old
+                );
+            }
+            std::process::exit(report(&results));
         }
         Commands::NotifyBatch { file } => {
             let inputs = read_batch(&file).unwrap_or_else(|e| fail(&e));

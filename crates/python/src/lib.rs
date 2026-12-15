@@ -7,6 +7,7 @@
 
 use opssignal_core::delivery::SendReport;
 use opssignal_core::providers::external::{register_cloud_sender, ExternalSender};
+use opssignal_core::replay::ReplayOptions;
 use opssignal_core::signal::{Action, Severity, SignalInput};
 use opssignal_core::source::{register_cloud_fetcher, ExternalFetcher};
 use opssignal_core::SignalClient;
@@ -219,6 +220,49 @@ fn send(
         .detach(|| client.send(input, timeout))
         .map_err(|e| PyRuntimeError::new_err(format!("signal not sent: {e}")))?;
     Ok(DeliveryResult::from(report))
+}
+
+/// Delivers the signals a crashed or killed process left unfinished in
+/// the SQLite file (still pending, or held for a digest that never went
+/// out), skipping the providers that already have them, and returns a
+/// DeliveryResult for each signal it replayed. Only signals stored at
+/// least `older_than` seconds ago and at most `max_age` seconds ago are
+/// picked up; `include_failed` also retries failed and partial ones.
+/// Waits up to `timeout` seconds; the rest are left for the next call.
+/// Safe to call from several processes that share the file. Raises
+/// RuntimeError if the file cannot be read. Added in v1.0.0-beta.4.
+#[pyfunction]
+#[pyo3(signature = (
+    *, older_than=300.0, max_age=86400.0, include_failed=false, limit=100, timeout=60.0,
+))]
+fn replay(
+    py: Python<'_>,
+    older_than: f64,
+    max_age: f64,
+    include_failed: bool,
+    limit: usize,
+    timeout: f64,
+) -> PyResult<Vec<DeliveryResult>> {
+    let secs = |name: &str, value: f64| {
+        Duration::try_from_secs_f64(value)
+            .map_err(|e| PyValueError::new_err(format!("invalid {name}: {e}")))
+    };
+    let opts = ReplayOptions {
+        older_than: secs("older_than", older_than)?,
+        max_age: secs("max_age", max_age)?,
+        include_failed,
+        limit,
+    };
+    let timeout = secs("timeout", timeout)?;
+    let client = client(py)?;
+    let report = py
+        .detach(|| client.replay(&opts, timeout))
+        .map_err(|e| PyRuntimeError::new_err(format!("replay failed: {e}")))?;
+    Ok(report
+        .replayed
+        .into_iter()
+        .map(DeliveryResult::from)
+        .collect())
 }
 
 /// Builds and validates the input shared by notify() and send().
@@ -434,6 +478,7 @@ fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(notify, m)?)?;
     m.add_function(wrap_pyfunction!(send, m)?)?;
     m.add_function(wrap_pyfunction!(flush, m)?)?;
+    m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add_class::<DeliveryResult>()?;
     m.add_class::<ProviderResult>()?;
     Ok(())

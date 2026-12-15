@@ -14,7 +14,7 @@
 //! empty string: a blank webhook URL would only fail later, at delivery
 //! time, which is exactly when nobody is looking.
 
-use crate::routing::{Route, RoutingConfig};
+use crate::routing::{Route, RoutingConfig, Window};
 use crate::signal::SignalError;
 use crate::source::{self, ConfigSource, LoadOptions};
 use crate::template::{TemplateConfig, Templates};
@@ -429,6 +429,10 @@ pub struct StorageConfig {
     pub sink: SinkKind,
     #[serde(default = "default_sqlite_path")]
     pub path: String,
+    /// Replaying signals a crashed process left unfinished. Added in
+    /// v1.0.0-beta.4.
+    #[serde(default)]
+    pub replay: ReplayConfig,
 }
 
 impl Default for StorageConfig {
@@ -436,8 +440,55 @@ impl Default for StorageConfig {
         StorageConfig {
             sink: SinkKind::default(),
             path: default_sqlite_path(),
+            replay: ReplayConfig::default(),
         }
     }
+}
+
+/// `storage.replay`: whether a client replays unfinished signals when it
+/// starts, and which ones. See [`crate::SignalClient::replay`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayConfig {
+    /// Replay in the background when the client is built. Off by
+    /// default, so upgrading never resends old signals on its own.
+    #[serde(default)]
+    pub on_start: bool,
+    /// Only signals stored at least this long ago (default `5m`).
+    #[serde(default = "default_older_than")]
+    pub older_than: Window,
+    /// Leave signals stored longer ago than this (default `1d`).
+    #[serde(default = "default_max_age")]
+    pub max_age: Window,
+}
+
+impl Default for ReplayConfig {
+    fn default() -> Self {
+        ReplayConfig {
+            on_start: false,
+            older_than: default_older_than(),
+            max_age: default_max_age(),
+        }
+    }
+}
+
+impl ReplayConfig {
+    /// The options a replay on start uses.
+    pub fn options(&self) -> crate::replay::ReplayOptions {
+        crate::replay::ReplayOptions {
+            older_than: self.older_than.0,
+            max_age: self.max_age.0,
+            ..Default::default()
+        }
+    }
+}
+
+fn default_older_than() -> Window {
+    Window(crate::replay::DEFAULT_OLDER_THAN)
+}
+
+fn default_max_age() -> Window {
+    Window(crate::replay::DEFAULT_MAX_AGE)
 }
 
 fn default_sqlite_path() -> String {

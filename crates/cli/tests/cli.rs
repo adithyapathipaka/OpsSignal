@@ -463,3 +463,61 @@ fn acknowledge_needs_a_dedup_key_or_the_alert_fields() {
         String::from_utf8_lossy(&out.stderr).contains("no open alert with dedup key nightly-etl")
     );
 }
+
+#[test]
+fn replay_failed_sends_to_the_providers_now_configured() {
+    let dir = TempDir::new();
+    let config = dir.config(&format!(
+        "providers:\n  webhook:\n    url: \"http://127.0.0.1:{}/hook\"\nroutes:\n  - match: {{}}\n    providers: [webhook]\n",
+        closed_port()
+    ));
+    let config = config.to_str().expect("utf-8 path");
+    assert_eq!(run(&notify_args(config, &[]), &dir).status.code(), Some(1));
+
+    // Too fresh for the default --older-than: a live process may still
+    // be sending it.
+    let fresh = run(&["--config", config, "replay", "--failed"], &dir);
+    assert_eq!(fresh.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&fresh.stderr).contains("replayed 0 signal(s)"));
+
+    // The webhook is fixed by routing to console instead.
+    dir.config("");
+    let args = [
+        "--config",
+        config,
+        "replay",
+        "--failed",
+        "--older-than",
+        "0s",
+    ];
+    let out = run(&args, &dir);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("replayed 1 signal(s)"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("main is red"));
+
+    let again = run(&args, &dir);
+    assert!(String::from_utf8_lossy(&again.stderr).contains("replayed 0 signal(s)"));
+    assert!(String::from_utf8_lossy(&again.stdout).is_empty());
+}
+
+#[test]
+fn replay_rejects_a_bad_duration() {
+    let dir = TempDir::new();
+    let config = dir.config("");
+    let out = run(
+        &[
+            "--config",
+            config.to_str().expect("utf-8 path"),
+            "replay",
+            "--older-than",
+            "5 minutes",
+        ],
+        &dir,
+    );
+    assert_eq!(out.status.code(), Some(2));
+}

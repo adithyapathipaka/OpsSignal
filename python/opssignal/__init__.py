@@ -16,6 +16,10 @@ dedup key: PagerDuty and Opsgenie acknowledge or close it, a Slack bot
 message is updated in place, and other providers that got the alert are
 told it is acknowledged or resolved. Added in v1.0.0-beta.3.
 
+replay() delivers the signals a crashed or killed process left
+unfinished in the SQLite file, to the providers that don't have them
+yet. Added in v1.0.0-beta.4.
+
 The Airflow adapter is the flagship integration for v0.1 — see
 opssignal.integrations.airflow.
 """
@@ -23,7 +27,7 @@ opssignal.integrations.airflow.
 import atexit
 from typing import Any, Optional
 
-from opssignal._native import DeliveryResult, ProviderResult, flush, notify, send
+from opssignal._native import DeliveryResult, ProviderResult, flush, notify, replay, send
 
 atexit.register(flush)
 
@@ -86,6 +90,7 @@ __all__ = [
     "acknowledge",
     "flush",
     "notify",
+    "replay",
     "resolve",
     "send",
 ]

@@ -128,6 +128,21 @@ out. The CLI uses `notify_sync` and then `flush_groups`, so it has nothing in
 flight when it exits. A signal still undelivered when the wait runs out
 stays in the sink as `pending`.
 
+A process that dies outright (OOM kill, eviction, `kill -9`) gets no flush.
+`SignalClient::replay` (`crates/core/src/replay.rs`) picks up what it left:
+`pending` rows, and `grouped` rows whose digest is overdue, once they are
+older than `older_than` (so a live process's delivery isn't raced). Rows are
+claimed in an `IMMEDIATE` transaction in a `replays` table, with a 10-minute
+lease and at most 3 attempts, so processes sharing the file never send the
+same row twice. Each signal is planned again through the current routes,
+minus providers whose `deliveries` row is `delivered`; its first `dedup` and
+`rate_limit` admission stands (`Throttle::readmit`), and a trigger whose
+incident was sent again or resolved later is stored as `skipped`. Lifecycle
+signals take the lifecycle plan. An interrupted digest is closed as `failed`
+and its `grouped` members are regrouped, since a digest's route isn't
+stored. Replay runs on demand (CLI, Python, C, Rust) or in the background when
+a client starts with `storage.replay.on_start`.
+
 ## Signal model
 
 ```rust

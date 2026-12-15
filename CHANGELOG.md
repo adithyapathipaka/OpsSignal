@@ -13,6 +13,20 @@ The Python packages use PEP 440 spelling for the same version, so
 Changes merged to `main` that are not in a release yet. They will ship in
 the next tag.
 
+### Added
+
+- **Replay after a crash:** signals a crashed or killed process left
+  `pending` (or `grouped` with a digest that never went out) are delivered by
+  `opssignal replay`, Python `opssignal.replay()`, C `signal_replay` or Rust
+  `SignalClient::replay`, or in the background when a client starts with
+  `storage.replay.on_start: true` (off by default). Only signals older than
+  `older_than` (5m) and newer than `max_age` (1d) are picked up; `--failed`
+  also retries failed and partial ones. Providers that already delivered a
+  signal are skipped, its first dedup/rate-limit decision stands, and an
+  incident resolved or sent again since is not resent. Processes sharing the
+  SQLite file claim each signal once, in a new `replays` table. See the new
+  "Replay after a crash" docs page.
+
 ## [1.0.0-beta.3] - 2026-11-02
 
 Third beta: close the loop on an alert, batch noisy runs into one message,
