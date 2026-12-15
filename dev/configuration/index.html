@@ -709,6 +709,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replay after a crash
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../kubernetes/" class="md-nav__link">
         
   
@@ -1877,6 +1904,21 @@ Unknown keys inside <code>match</code> are rejected too, so a typo such as
 <td><code>./signals.db</code></td>
 <td>Created if missing.</td>
 </tr>
+<tr>
+<td><code>replay.on_start</code></td>
+<td><code>true</code></td>
+<td>Replay signals a crashed process left unfinished, in the background, when a client is built (one-shot CLI commands other than <code>opssignal replay</code> don't). See <a href="../replay/">Replay after a crash</a>. Added in v1.0.0-beta.4.</td>
+</tr>
+<tr>
+<td><code>replay.older_than</code></td>
+<td><code>5m</code></td>
+<td>Only replay signals stored at least this long ago.</td>
+</tr>
+<tr>
+<td><code>replay.max_age</code></td>
+<td><code>1d</code></td>
+<td>Leave signals stored longer ago than this.</td>
+</tr>
 </tbody>
 </table>
 <p>The SQLite file has two tables. <code>signals</code> holds one row per signal, with its
@@ -1892,6 +1934,11 @@ they are opened.</p>
 <a href="#dedup-and-rate-limits"><code>dedup</code> or <code>rate_limit</code></a>. Rows older than a route's
 windows are deleted as it sends. Signals those settings held back are stored
 in <code>signals</code> with status <code>skipped</code>.</p>
+<div class="admonition info">
+<p class="admonition-title">Added in v1.0.0-beta.4</p>
+<p>A <code>replays</code> table holds the claims of <a href="../replay/">replays</a> in progress, so
+processes sharing the file never send the same unfinished signal twice.</p>
+</div>
 <p>Every signal is written to the sink with its delivery status (<code>delivered</code> or
 <code>failed</code>), the provider that delivered it, and any error.</p>
 <h2 id="environment-variables-in-values">Environment variables in values<a class="headerlink" href="#environment-variables-in-values" title="Permanent link">&para;</a></h2>

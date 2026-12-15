@@ -440,6 +440,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replay after a crash
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../kubernetes/" class="md-nav__link">
         
   
@@ -575,6 +602,17 @@
     <span class="md-ellipsis">
       
         opssignal resolve and opssignal acknowledge
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#opssignal-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        opssignal replay
       
     </span>
   </a>
@@ -790,6 +828,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#opssignal-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        opssignal replay
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#exit-codes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -953,6 +1002,50 @@ that isn't configured.</p>
 The command waits for delivery like <code>notify</code> and uses the same exit codes.
 When there is no open alert to act on and no route to PagerDuty or Opsgenie,
 nothing is sent: stderr shows <code>skipped: ...</code> and the exit code is <code>0</code>.</p>
+<h2 id="opssignal-replay"><code>opssignal replay</code><a class="headerlink" href="#opssignal-replay" title="Permanent link">&para;</a></h2>
+<div class="admonition info">
+<p class="admonition-title">Added in v1.0.0-beta.4</p>
+<p>Deliver the signals a crashed or killed process left unfinished. See
+<a href="../replay/">Replay after a crash</a>.</p>
+</div>
+<div class="highlight"><pre><span></span><code>opssignal<span class="w"> </span>replay
+opssignal<span class="w"> </span>replay<span class="w"> </span>--failed<span class="w"> </span>--older-than<span class="w"> </span>10m<span class="w"> </span>--max-age<span class="w"> </span>6h
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Default</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--older-than</code></td>
+<td><code>5m</code></td>
+<td>Only signals stored at least this long ago, so deliveries still running elsewhere are left alone.</td>
+</tr>
+<tr>
+<td><code>--max-age</code></td>
+<td><code>1d</code></td>
+<td>Leave signals stored longer ago than this.</td>
+</tr>
+<tr>
+<td><code>--failed</code></td>
+<td>off</td>
+<td>Also retry signals whose delivery failed or was partial, to the providers that failed.</td>
+</tr>
+<tr>
+<td><code>--limit</code></td>
+<td><code>100</code></td>
+<td>At most this many signals per run, oldest first.</td>
+</tr>
+</tbody>
+</table>
+<p>It runs for up to two minutes, sends the digests of any groups it refilled,
+and prints <code>replayed N signal(s)</code> to stderr. Safe to run from cron on every
+host that shares the SQLite file. Exit codes are as for <code>notify</code>: <code>1</code> if any
+replayed signal failed again.</p>
 <h2 id="exit-codes">Exit codes<a class="headerlink" href="#exit-codes" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

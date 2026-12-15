@@ -438,6 +438,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replay after a crash
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../kubernetes/" class="md-nav__link">
         
   
@@ -684,6 +711,10 @@ with this site:</p>
 <td><code>notify_sync</code> that returns a <code>SendReport</code>: the signal's id and dedup key plus the <code>DeliveryResult</code>. Added in v1.0.0-beta.3.</td>
 </tr>
 <tr>
+<td><code>SignalClient::replay(&amp;ReplayOptions, Duration)</code></td>
+<td>Deliver signals a crashed process left unfinished; returns a <code>ReplayReport</code>. <code>replay_in_background</code> does the same without waiting. See <a href="../replay/">Replay after a crash</a>. Added in v1.0.0-beta.4.</td>
+</tr>
+<tr>
 <td><code>routing::DeliveryMode</code></td>
 <td>A route's <code>mode</code>: <code>Failover</code> (default) or <code>Fanout</code>.</td>
 </tr>
@@ -706,8 +737,12 @@ a <code>DeliveryResult</code>; added in v1.0.0-beta.3) and
 <code>opssignal.flush(timeout=5.0)</code>, plus the Airflow adapter; see
 <a href="../getting-started/">Getting started</a>.
 <code>opssignal.acknowledge()</code> and <code>opssignal.resolve()</code> (added in v1.0.0-beta.3)
-act on an alert raised earlier; see <a href="../lifecycle/">Acknowledge and resolve</a>. The
-package flushes on interpreter exit by itself.</p>
+act on an alert raised earlier; see <a href="../lifecycle/">Acknowledge and resolve</a>.
+<code>opssignal.replay(*, older_than=300.0, max_age=86400.0, include_failed=False,
+limit=100, timeout=60.0)</code> (added in v1.0.0-beta.4) delivers signals a crashed
+process left unfinished and returns a <code>DeliveryResult</code> for each; see
+<a href="../replay/">Replay after a crash</a>. The package flushes on interpreter exit by
+itself.</p>
 <p>The C library exports:</p>
 <div class="highlight"><pre><span></span><code><span class="k">typedef</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kt">bool</span><span class="w"> </span><span class="n">success</span><span class="p">;</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">error</span><span class="p">;</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="n">CResult</span><span class="p">;</span>
 
@@ -715,6 +750,8 @@ package flushes on interpreter exit by itself.</p>
 <span class="n">CResult</span><span class="w"> </span><span class="nf">signal_send</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">signal_json</span><span class="p">,</span><span class="w"> </span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">timeout_ms</span><span class="p">,</span>
 <span class="w">                    </span><span class="kt">char</span><span class="w"> </span><span class="o">**</span><span class="n">result_json</span><span class="p">);</span><span class="w">   </span><span class="cm">/* added in v1.0.0-beta.3 */</span>
 <span class="n">CResult</span><span class="w"> </span><span class="nf">signal_flush</span><span class="p">(</span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">timeout_ms</span><span class="p">);</span>
+<span class="n">CResult</span><span class="w"> </span><span class="nf">signal_replay</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">options_json</span><span class="p">,</span><span class="w"> </span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">timeout_ms</span><span class="p">,</span>
+<span class="w">                      </span><span class="kt">char</span><span class="w"> </span><span class="o">**</span><span class="n">result_json</span><span class="p">);</span><span class="w"> </span><span class="cm">/* added in v1.0.0-beta.4 */</span>
 <span class="kt">void</span><span class="w">    </span><span class="nf">signal_free_string</span><span class="p">(</span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">ptr</span><span class="p">);</span>
 </code></pre></div>
 <p><code>signal_json</code> is a signal object such as
@@ -733,6 +770,13 @@ with <code>signal_free_string</code>. Call <code>signal_flush</code> before the 
 signals sent with <code>signal_notify_async</code> that are still being delivered are
 cut off (they stay recorded as <code>pending</code>) and open groups never send their
 digests.</p>
+<p><code>signal_replay</code> delivers the signals a crashed process left unfinished (see
+<a href="../replay/">Replay after a crash</a>) and sets <code>*result_json</code> to
+<code>{"replayed": [...], "too_old": N}</code>, where each entry of <code>replayed</code> has the
+shape <code>signal_send</code> returns. <code>options_json</code> may be null, or a JSON object
+with any of <code>older_than</code> (default <code>"5m"</code>), <code>max_age</code> (<code>"1d"</code>),
+<code>include_failed</code> (<code>false</code>) and <code>limit</code> (<code>100</code>). Free <code>*result_json</code> with
+<code>signal_free_string</code>.</p>
 
 
 

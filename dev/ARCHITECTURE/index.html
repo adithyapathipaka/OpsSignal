@@ -440,6 +440,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replay after a crash
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../kubernetes/" class="md-nav__link">
         
   
@@ -1056,6 +1083,21 @@ group, so digests are not lost when a process ends before <code>group_wait</code
 out. The CLI uses <code>notify_sync</code> and then <code>flush_groups</code>, so it has nothing in
 flight when it exits. A signal still undelivered when the wait runs out
 stays in the sink as <code>pending</code>.</p>
+<p>A process that dies outright (OOM kill, eviction, <code>kill -9</code>) gets no flush.
+<code>SignalClient::replay</code> (<code>crates/core/src/replay.rs</code>) picks up what it left:
+<code>pending</code> rows, and <code>grouped</code> rows whose digest is overdue, once they are
+older than <code>older_than</code> (so a live process's delivery isn't raced). Rows are
+claimed in an <code>IMMEDIATE</code> transaction in a <code>replays</code> table, with a 10-minute
+lease and at most 3 attempts, so processes sharing the file never send the
+same row twice. Each signal is planned again through the current routes,
+minus providers whose <code>deliveries</code> row is <code>delivered</code>; its first <code>dedup</code> and
+<code>rate_limit</code> admission stands (<code>Throttle::readmit</code>), and a trigger whose
+incident was sent again or resolved later is stored as <code>skipped</code>. Lifecycle
+signals take the lifecycle plan. An interrupted digest is closed as <code>failed</code>
+and its <code>grouped</code> members are regrouped, since a digest's route isn't
+stored. Replay runs on demand (CLI, Python, C, Rust) or in the background when
+a client starts (<code>storage.replay.on_start</code>, on by default; the CLI turns it
+off for one-shot commands, which would cut it off on exit).</p>
 <h2 id="signal-model">Signal model<a class="headerlink" href="#signal-model" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Signal</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">id</span><span class="p">:</span><span class="w"> </span><span class="nc">Uuid</span><span class="p">,</span><span class="w">              </span><span class="c1">// core-generated, never caller-supplied</span>

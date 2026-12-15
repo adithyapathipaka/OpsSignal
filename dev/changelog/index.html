@@ -440,6 +440,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Replay after a crash
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../kubernetes/" class="md-nav__link">
         
   
@@ -593,6 +620,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#added" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Added
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#upgrading" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#security" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -621,7 +670,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added" class="md-nav__link">
+  <a href="#added_1" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -660,7 +709,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added_1" class="md-nav__link">
+  <a href="#added_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -710,7 +759,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added_2" class="md-nav__link">
+  <a href="#added_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -837,6 +886,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#added" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Added
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#upgrading" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#security" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -865,7 +936,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added" class="md-nav__link">
+  <a href="#added_1" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -904,7 +975,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added_1" class="md-nav__link">
+  <a href="#added_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -954,7 +1025,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added_2" class="md-nav__link">
+  <a href="#added_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -1011,6 +1082,30 @@ may still change config keys, the Python API and the SQLite schema.</p>
 <h2 id="unreleased"><a href="https://github.com/adithyapathipaka/OpsSignal/compare/v1.0.0-beta.3...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
 <p>Changes merged to <code>main</code> that are not in a release yet. They will ship in
 the next tag.</p>
+<h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Replay after a crash:</strong> signals a crashed or killed process left
+  <code>pending</code> (or <code>grouped</code> with a digest that never went out) are delivered
+  again. A client replays in the background when it starts
+  (<code>storage.replay.on_start</code>, on by default), and <code>opssignal replay</code>, Python
+  <code>opssignal.replay()</code>, C <code>signal_replay</code> and Rust <code>SignalClient::replay</code>
+  run it on demand. Only signals older than <code>older_than</code> (5m) and newer than
+  <code>max_age</code> (1d) are picked up; <code>--failed</code> also retries failed and partial
+  ones. Providers that already delivered a signal are skipped, its first
+  dedup/rate-limit decision stands, and an incident resolved or sent again
+  since is not resent. Processes sharing the SQLite file claim each signal
+  once, in a new <code>replays</code> table. One-shot CLI commands other than <code>replay</code>
+  don't replay on start. See the new "Replay after a crash" docs page.</li>
+</ul>
+<h3 id="upgrading">Upgrading<a class="headerlink" href="#upgrading" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Startup replay is on.</strong> The first client built after upgrading sends
+  any signal its SQLite file holds as <code>pending</code> or <code>grouped</code> from the last
+  day (and at least 5 minutes old), to the providers that didn't get it.
+  To review them first, set <code>storage.replay.on_start: false</code>, look at
+  <code>SELECT * FROM signals WHERE delivery_status IN ('pending', 'grouped')</code>,
+  then run <code>opssignal replay</code> (or <code>--max-age</code> to narrow the window).</li>
+</ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>YAML parser replaced:</strong> config files are now read with
@@ -1035,7 +1130,7 @@ and find out whether a signal was delivered. Configs written for
 <code>1.0.0-beta.2</code> keep working unchanged. The SQLite file gains an <code>alerts</code>
 table, created on first use, and Rust code that matches on
 <code>DeliveryStatus</code> strings should expect lowercase values.</p>
-<h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
+<h3 id="added_1">Added<a class="headerlink" href="#added_1" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Grouping and digests:</strong> a route can set <code>group_by</code> (signal fields or
   <code>metadata.&lt;key&gt;</code>) and <code>group_wait</code> to hold matching signals and send one
@@ -1086,7 +1181,7 @@ table, created on first use, and Rust code that matches on
 provider's message, and keep noisy routes quiet. Configs written for
 <code>1.0.0-beta.1</code> keep working unchanged, except that a misspelled key inside
 a route's <code>match</code> is now reported instead of silently matching everything.</p>
-<h3 id="added_1">Added<a class="headerlink" href="#added_1" title="Permanent link">&para;</a></h3>
+<h3 id="added_2">Added<a class="headerlink" href="#added_2" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Fan-out delivery:</strong> a route can set <code>mode: fanout</code> to deliver to every
   provider it lists at once, each retried on its own, so a provider that
@@ -1141,7 +1236,7 @@ a route's <code>match</code> is now reported instead of silently matching everyt
 <h2 id="100-beta1-2026-10-20"><a href="https://github.com/adithyapathipaka/OpsSignal/releases/tag/v1.0.0-beta.1">1.0.0-beta.1</a> - 2026-10-20<a class="headerlink" href="#100-beta1-2026-10-20" title="Permanent link">&para;</a></h2>
 <p>First public build, published to PyPI (<code>pip install --pre opssignal</code>) and
 crates.io (<code>opssignal-core</code>, <code>opssignal-cli</code>).</p>
-<h3 id="added_2">Added<a class="headerlink" href="#added_2" title="Permanent link">&para;</a></h3>
+<h3 id="added_3">Added<a class="headerlink" href="#added_3" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Providers:</strong> Slack, Microsoft Teams, PagerDuty (Events API v2),
   Opsgenie, email (SMTP, or Amazon SES with <code>opssignal[aws]</code>), generic
