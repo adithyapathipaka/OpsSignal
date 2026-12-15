@@ -2100,7 +2100,7 @@ mod tests {
     fn throttled(route: routing::Route, dedup: Option<&str>, rate: Option<&str>) -> routing::Route {
         routing::Route {
             dedup: dedup.map(|w| w.parse().expect("window")),
-            rate_limit: rate.map(|r| serde_yaml::from_str(r).expect("rate_limit")),
+            rate_limit: rate.map(|r| crate::config::from_yaml(r).expect("rate_limit")),
             ..route
         }
     }
@@ -2434,7 +2434,7 @@ mod tests {
         let db = temp_db();
         let slack = Arc::new(Capture::default());
         let mut route = grouped(&["slack"], &["run_id"], LONG);
-        route.rate_limit = Some(serde_yaml::from_str("{max: 1, per: 1h}").expect("limit"));
+        route.rate_limit = Some(crate::config::from_yaml("{max: 1, per: 1h}").expect("limit"));
         let client = client_with_routing(
             vec![slack.clone()],
             RoutingConfig {

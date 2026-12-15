@@ -13,6 +13,18 @@ The Python packages use PEP 440 spelling for the same version, so
 Changes merged to `main` that are not in a release yet. They will ship in
 the next tag.
 
+### Security
+
+- **YAML parser replaced:** config files are now read with
+  [`serde-saphyr`](https://crates.io/crates/serde-saphyr), a maintained
+  pure-Rust parser, instead of the deprecated `serde_yaml` and its C-to-Rust
+  `unsafe-libyaml` port (RUSTSEC-2024-0449, no longer ignored in
+  `deny.toml`). Files mean the same thing as before: `yes`/`no`/`on`/`off`
+  and `017` stay strings, `<<` is not a merge key, duplicate keys and unknown
+  `!tags` are errors, and `${VAR}` and secret placeholders work as before.
+  Parse errors give a line and column but never quote the file, which may
+  hold an inline token.
+
 ## [1.0.0-beta.3] - 2026-11-02
 
 Third beta: close the loop on an alert, batch noisy runs into one message,

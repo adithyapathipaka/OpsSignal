@@ -19,7 +19,8 @@ crate-type = ["lib"]
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "net", "fs", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+# Pure-Rust YAML (no C libyaml port). Only the deserializer is needed.
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 url = "2"
