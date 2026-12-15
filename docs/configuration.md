@@ -528,7 +528,7 @@ Unknown keys inside `match` are rejected too, so a typo such as
 |---|---|---|
 | `sink` | `sqlite` | Only `sqlite` exists today. Postgres is on the roadmap. |
 | `path` | `./signals.db` | Created if missing. |
-| `replay.on_start` | `false` | Replay signals a crashed process left unfinished, in the background, when a client is built. See [Replay after a crash](replay.md). Added in v1.0.0-beta.4. |
+| `replay.on_start` | `true` | Replay signals a crashed process left unfinished, in the background, when a client is built (one-shot CLI commands other than `opssignal replay` don't). See [Replay after a crash](replay.md). Added in v1.0.0-beta.4. |
 | `replay.older_than` | `5m` | Only replay signals stored at least this long ago. |
 | `replay.max_age` | `1d` | Leave signals stored longer ago than this. |
 

@@ -141,7 +141,8 @@ incident was sent again or resolved later is stored as `skipped`. Lifecycle
 signals take the lifecycle plan. An interrupted digest is closed as `failed`
 and its `grouped` members are regrouped, since a digest's route isn't
 stored. Replay runs on demand (CLI, Python, C, Rust) or in the background when
-a client starts with `storage.replay.on_start`.
+a client starts (`storage.replay.on_start`, on by default; the CLI turns it
+off for one-shot commands, which would cut it off on exit).
 
 ## Signal model
 

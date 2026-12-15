@@ -19,6 +19,7 @@ use crate::signal::SignalError;
 use crate::source::{self, ConfigSource, LoadOptions};
 use crate::template::{TemplateConfig, Templates};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -87,32 +88,31 @@ impl Layer {
     ) -> Result<Self, SignalError> {
         let mut value = parse_value(text)?;
         interpolate(&mut value, secrets)?;
-        serde_yaml::from_value(value).map_err(|e| config_err(e.to_string()))
+        serde_json::from_value(value).map_err(|e| config_err(e.to_string()))
     }
 
     /// The names of the secret placeholders in `text`, each once, in
     /// order. Placeholders in YAML comments are not included.
     pub(crate) fn secret_refs(text: &str) -> Result<Vec<String>, SignalError> {
-        fn walk(value: &serde_yaml::Value, out: &mut Vec<String>) -> Result<(), SignalError> {
+        fn walk(value: &Value, out: &mut Vec<String>) -> Result<(), SignalError> {
             match value {
-                serde_yaml::Value::String(s) => {
+                Value::String(s) => {
                     for name in placeholders(s)? {
                         if crate::secrets::is_ref(name) && !out.iter().any(|n| n == name) {
                             out.push(name.to_string());
                         }
                     }
                 }
-                serde_yaml::Value::Sequence(items) => {
+                Value::Array(items) => {
                     for item in items {
                         walk(item, out)?;
                     }
                 }
-                serde_yaml::Value::Mapping(map) => {
-                    for (_, v) in map {
+                Value::Object(map) => {
+                    for v in map.values() {
                         walk(v, out)?;
                     }
                 }
-                serde_yaml::Value::Tagged(tagged) => walk(&tagged.value, out)?,
                 _ => {}
             }
             Ok(())
@@ -123,12 +123,32 @@ impl Layer {
     }
 }
 
-fn parse_value(text: &str) -> Result<serde_yaml::Value, SignalError> {
-    let value: serde_yaml::Value =
-        serde_yaml::from_str(text).map_err(|e| config_err(format!("invalid YAML: {e}")))?;
+/// Parses YAML text into `T` with the options every config read uses.
+///
+/// The options keep the YAML 1.2 rules the loader has always had, so a
+/// file means the same thing it did before the parser was replaced:
+/// `yes`/`no`/`on`/`off` and `017` stay strings, `1_000` is not a number,
+/// `<<` is an ordinary key, and an unknown `!tag` is an error rather than
+/// silently dropped. Error messages carry the line and column but no
+/// snippet of the file, since config files often hold inline webhook
+/// URLs or tokens that should not end up in logs.
+pub(crate) fn from_yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        leading_zero_numbers_as_strings: true,
+        allow_numeric_underscores: false,
+        merge_keys: serde_saphyr::options::MergeKeyPolicy::AsOrdinary,
+        reject_unsupported_tags: true,
+        with_snippet: false,
+    };
+    serde_saphyr::from_str_with_options(text, options).map_err(|e| e.to_string())
+}
+
+fn parse_value(text: &str) -> Result<Value, SignalError> {
+    let value: Value = from_yaml(text).map_err(|e| config_err(format!("invalid YAML: {e}")))?;
     // An empty file parses as null; treat it as "all defaults".
     Ok(if value.is_null() {
-        serde_yaml::Value::Mapping(Default::default())
+        Value::Object(Default::default())
     } else {
         value
     })
@@ -450,9 +470,9 @@ impl Default for StorageConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayConfig {
-    /// Replay in the background when the client is built. Off by
-    /// default, so upgrading never resends old signals on its own.
-    #[serde(default)]
+    /// Replay in the background when the client is built (default
+    /// `true`).
+    #[serde(default = "default_on_start")]
     pub on_start: bool,
     /// Only signals stored at least this long ago (default `5m`).
     #[serde(default = "default_older_than")]
@@ -465,7 +485,7 @@ pub struct ReplayConfig {
 impl Default for ReplayConfig {
     fn default() -> Self {
         ReplayConfig {
-            on_start: false,
+            on_start: default_on_start(),
             older_than: default_older_than(),
             max_age: default_max_age(),
         }
@@ -481,6 +501,10 @@ impl ReplayConfig {
             ..Default::default()
         }
     }
+}
+
+fn default_on_start() -> bool {
+    true
 }
 
 fn default_older_than() -> Window {
@@ -664,25 +688,21 @@ fn config_err(msg: impl Into<String>) -> SignalError {
     SignalError::Config(msg.into())
 }
 
-fn interpolate(
-    value: &mut serde_yaml::Value,
-    secrets: &HashMap<String, String>,
-) -> Result<(), SignalError> {
+fn interpolate(value: &mut Value, secrets: &HashMap<String, String>) -> Result<(), SignalError> {
     match value {
-        serde_yaml::Value::String(s) => {
+        Value::String(s) => {
             *s = interpolate_str(s, secrets)?;
         }
-        serde_yaml::Value::Sequence(items) => {
+        Value::Array(items) => {
             for item in items {
                 interpolate(item, secrets)?;
             }
         }
-        serde_yaml::Value::Mapping(map) => {
-            for (_, v) in map.iter_mut() {
+        Value::Object(map) => {
+            for v in map.values_mut() {
                 interpolate(v, secrets)?;
             }
         }
-        serde_yaml::Value::Tagged(tagged) => interpolate(&mut tagged.value, secrets)?,
         _ => {}
     }
     Ok(())
@@ -1247,5 +1267,56 @@ providers:
                 .expect_err(yaml);
             assert!(err.to_string().contains(says), "{err}");
         }
+    }
+
+    /// Pins the YAML rules the loader had under serde_yaml, so swapping
+    /// the parser can't change what an existing file means.
+    #[test]
+    fn yaml_rules_match_yaml_1_2() {
+        let env = |value: &str| {
+            let yaml = format!(
+                "providers:\n  console: {{}}\nroutes:\n  - match:\n      environment: {value}\n    providers: [console]\n"
+            );
+            Layer::from_yaml_str(&yaml).map(|l| l.routes[0].match_rule.environment.clone())
+        };
+        // YAML 1.1 booleans, leading zeros and underscores stay strings.
+        for word in ["yes", "no", "on", "off", "017", "1_000", "2026-01-01"] {
+            assert_eq!(env(word).expect(word).as_deref(), Some(word));
+        }
+        // Real booleans and numbers are still not strings.
+        for value in ["true", "12"] {
+            assert!(env(value).is_err(), "{value}");
+        }
+        // `<<` is an ordinary (unknown) key, not a merge.
+        let merge =
+            "providers:\n  console: {}\nroutes:\n  - <<: {providers: [console]}\n    match: {}\n";
+        let err = Layer::from_yaml_str(merge).expect_err("merge key");
+        assert!(err.to_string().contains("<<"), "{err}");
+        // An application tag is an error, not silently dropped.
+        let tagged = "storage: !sqlite {path: x.db}\n";
+        assert!(Layer::from_yaml_str(tagged).is_err());
+        // Duplicate keys are an error.
+        let dup = "providers:\n  console: {}\n  console: {}\n";
+        assert!(Layer::from_yaml_str(dup).is_err());
+        // Empty and comment-only files mean "all defaults".
+        for empty in ["", "# nothing here\n"] {
+            assert!(Layer::from_yaml_str(empty)
+                .expect("empty")
+                .routes
+                .is_empty());
+        }
+    }
+
+    /// Parse errors say where, but never echo the file: it may hold an
+    /// inline token.
+    #[test]
+    fn yaml_errors_have_position_but_no_snippet() {
+        let yaml = "providers:\n  webhook:\n    url: [https://hooks.example.test/SECRET\n";
+        let err = Layer::from_yaml_str(yaml)
+            .expect_err("broken YAML")
+            .to_string();
+        assert!(err.contains("invalid YAML:"), "{err}");
+        assert!(err.contains("line"), "{err}");
+        assert!(!err.contains("SECRET"), "{err}");
     }
 }

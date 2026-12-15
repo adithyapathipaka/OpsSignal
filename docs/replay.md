@@ -13,20 +13,25 @@ stays behind and nobody gets the alert. Replay finds those rows and sends them.
 
 Pick whichever fits how your processes live:
 
-=== "On start"
+=== "On start (default)"
 
     ```yaml
     storage:
       path: /var/lib/opssignal/signals.db
       replay:
-        on_start: true   # off by default
+        on_start: true   # the default
         older_than: 5m   # default
         max_age: 1d      # default
     ```
 
     Each client replays in the background when it is built, without delaying
-    the caller. Best for long-running services and workers. Off by default, so
-    upgrading never resends old signals on its own.
+    the caller: a Rust `SignalClient`, the Python package's client (built on
+    the first `notify()`), and the C library's. Flushing waits for it like any
+    delivery. Set `on_start: false` to replay only on demand.
+
+    One-shot CLI commands (`notify`, `resolve`, ...) don't replay on start,
+    since they exit as soon as their own signal is sent; use
+    `opssignal replay` there.
 
 === "CLI / cron"
 
@@ -64,6 +69,13 @@ Pick whichever fits how your processes live:
     /* ... */
     signal_free_string(report);
     ```
+
+!!! warning "Upgrading to v1.0.0-beta.4"
+    The first client built after the upgrade sends any `pending` or `grouped`
+    signal from the last day that is at least 5 minutes old. To review those
+    first, set `storage.replay.on_start: false`, query
+    `SELECT * FROM signals WHERE delivery_status IN ('pending', 'grouped')`,
+    then run `opssignal replay` (narrow it with `--max-age`).
 
 ## What gets replayed
 

@@ -2384,7 +2384,7 @@ mod tests {
     fn throttled(route: routing::Route, dedup: Option<&str>, rate: Option<&str>) -> routing::Route {
         routing::Route {
             dedup: dedup.map(|w| w.parse().expect("window")),
-            rate_limit: rate.map(|r| serde_yaml::from_str(r).expect("rate_limit")),
+            rate_limit: rate.map(|r| crate::config::from_yaml(r).expect("rate_limit")),
             ..route
         }
     }
@@ -2718,7 +2718,7 @@ mod tests {
         let db = temp_db();
         let slack = Arc::new(Capture::default());
         let mut route = grouped(&["slack"], &["run_id"], LONG);
-        route.rate_limit = Some(serde_yaml::from_str("{max: 1, per: 1h}").expect("limit"));
+        route.rate_limit = Some(crate::config::from_yaml("{max: 1, per: 1h}").expect("limit"));
         let client = client_with_routing(
             vec![slack.clone()],
             RoutingConfig {
@@ -3122,16 +3122,28 @@ mod tests {
     }
 
     #[test]
-    fn replay_on_start_delivers_in_the_background() {
+    fn a_new_client_replays_in_the_background_by_default() {
+        let db = temp_db();
+        let signal = left_pending(&db, input(Severity::Error), 10);
+        let config = Config::from_yaml_str(&format!("storage:\n  path: {db}\n")).expect("config");
+        assert!(config.storage.replay.on_start);
+        let client = SignalClient::from_config(&config).expect("client");
+        assert!(client.flush(Duration::from_secs(10)));
+        assert_eq!(stored_status(&db, signal.id), "delivered");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_on_start_can_be_turned_off() {
         let db = temp_db();
         let signal = left_pending(&db, input(Severity::Error), 10);
         let config = Config::from_yaml_str(&format!(
-            "storage:\n  path: {db}\n  replay:\n    on_start: true\n    older_than: 1m\n"
+            "storage:\n  path: {db}\n  replay:\n    on_start: false\n"
         ))
         .expect("config");
         let client = SignalClient::from_config(&config).expect("client");
         assert!(client.flush(Duration::from_secs(10)));
-        assert_eq!(stored_status(&db, signal.id), "delivered");
+        assert_eq!(stored_status(&db, signal.id), "pending");
         let _ = std::fs::remove_file(&db);
     }
 }

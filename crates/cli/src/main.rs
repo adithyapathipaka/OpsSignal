@@ -347,11 +347,12 @@ fn load_config(config: Option<&str>) -> Result<Config, SignalError> {
     }
 }
 
+/// A one-shot command doesn't replay on start: it exits as soon as its
+/// own signal is sent, which would cut a background replay off and use
+/// up the attempts of the signals it claimed. `opssignal replay` is the
+/// CLI's way to replay.
 fn build_client(config: Option<&str>) -> Result<SignalClient, SignalError> {
-    let sources = config_sources(config)?;
-    let opts = one_shot()?;
-    match sources {
-        Some(sources) => SignalClient::from_sources(&sources, &opts),
-        None => SignalClient::from_config(&Config::default()),
-    }
+    let mut config = load_config(config)?;
+    config.storage.replay.on_start = false;
+    SignalClient::from_config(&config)
 }

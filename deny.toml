@@ -6,9 +6,10 @@ version = 2
 # Deny crates with known security vulnerabilities.
 yanked = "deny"
 ignore = [
-    # unsafe-libyaml (via serde_yaml) is archived, not vulnerable; no
-    # maintained upgrade exists. Remove once serde_yaml is replaced.
-    { id = "RUSTSEC-2024-0449", reason = "unmaintained only; serde_yaml replacement tracked separately" },
+    # chrono was declared unmaintained (2026-11) with no fixed release. It
+    # is not a vulnerability; core uses it for timestamps and object_store
+    # depends on it too. Moving core to jiff or time is a separate change.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained only; chrono replacement tracked separately" },
 ]
 
 [licenses]
@@ -22,6 +23,8 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "Unicode-3.0",
+    # foldhash, via rusqlite 0.41 -> hashlink -> hashbrown.
+    "Zlib",
     "OpenSSL",
 ]
 # Ring uses a custom license that is effectively MIT+ISC.

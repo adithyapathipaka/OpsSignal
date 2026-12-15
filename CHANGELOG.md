@@ -16,16 +16,44 @@ the next tag.
 ### Added
 
 - **Replay after a crash:** signals a crashed or killed process left
-  `pending` (or `grouped` with a digest that never went out) are delivered by
-  `opssignal replay`, Python `opssignal.replay()`, C `signal_replay` or Rust
-  `SignalClient::replay`, or in the background when a client starts with
-  `storage.replay.on_start: true` (off by default). Only signals older than
-  `older_than` (5m) and newer than `max_age` (1d) are picked up; `--failed`
-  also retries failed and partial ones. Providers that already delivered a
-  signal are skipped, its first dedup/rate-limit decision stands, and an
-  incident resolved or sent again since is not resent. Processes sharing the
-  SQLite file claim each signal once, in a new `replays` table. See the new
-  "Replay after a crash" docs page.
+  `pending` (or `grouped` with a digest that never went out) are delivered
+  again. A client replays in the background when it starts
+  (`storage.replay.on_start`, on by default), and `opssignal replay`, Python
+  `opssignal.replay()`, C `signal_replay` and Rust `SignalClient::replay`
+  run it on demand. Only signals older than `older_than` (5m) and newer than
+  `max_age` (1d) are picked up; `--failed` also retries failed and partial
+  ones. Providers that already delivered a signal are skipped, its first
+  dedup/rate-limit decision stands, and an incident resolved or sent again
+  since is not resent. Processes sharing the SQLite file claim each signal
+  once, in a new `replays` table. One-shot CLI commands other than `replay`
+  don't replay on start. See the new "Replay after a crash" docs page.
+
+### Upgrading
+
+- **Startup replay is on.** The first client built after upgrading sends
+  any signal its SQLite file holds as `pending` or `grouped` from the last
+  day (and at least 5 minutes old), to the providers that didn't get it.
+  To review them first, set `storage.replay.on_start: false`, look at
+  `SELECT * FROM signals WHERE delivery_status IN ('pending', 'grouped')`,
+  then run `opssignal replay` (or `--max-age` to narrow the window).
+
+### Security
+
+- **YAML parser replaced:** config files are now read with
+  [`serde-saphyr`](https://crates.io/crates/serde-saphyr), a maintained
+  pure-Rust parser, instead of the deprecated `serde_yaml` and its C-to-Rust
+  `unsafe-libyaml` port (RUSTSEC-2024-0449, no longer ignored in
+  `deny.toml`). Files mean the same thing as before: `yes`/`no`/`on`/`off`
+  and `017` stay strings, `<<` is not a merge key, duplicate keys and unknown
+  `!tags` are errors, and `${VAR}` and secret placeholders work as before.
+  Parse errors give a line and column but never quote the file, which may
+  hold an inline token.
+- **Dependency security updates** for advisories published since
+  `1.0.0-beta.3`: `rusqlite` 0.31 -> 0.41, which bundles SQLite 3.54
+  (CVE-2026-119375, RUSTSEC-2026-0459), and `lettre` 0.11.26 (SMTP command
+  and header injection, STARTTLS reply injection and DoS fixes). Also
+  updated: `serde_json` 1.0.157, `url` 2.5.9, `quinn-udp` 0.5.16 and
+  `tokio` 1.54. No API or config changes.
 
 ## [1.0.0-beta.3] - 2026-11-02
 
