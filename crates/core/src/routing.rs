@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn mode_parses_and_defaults_to_failover() {
-        let routes: Vec<Route> = serde_yaml::from_str(
+        let routes: Vec<Route> = crate::config::from_yaml(
             "- match: {}\n  providers: [slack]\n- match: {}\n  providers: [slack]\n  mode: fanout\n",
         )
         .expect("routes");
@@ -624,10 +624,10 @@ mod tests {
     #[test]
     fn unknown_mode_or_route_key_is_rejected() {
         let bad_mode: Result<Vec<Route>, _> =
-            serde_yaml::from_str("- match: {}\n  providers: [slack]\n  mode: broadcast\n");
+            crate::config::from_yaml("- match: {}\n  providers: [slack]\n  mode: broadcast\n");
         assert!(bad_mode.is_err());
         let typo: Result<Vec<Route>, _> =
-            serde_yaml::from_str("- match: {}\n  providers: [slack]\n  mod: fanout\n");
+            crate::config::from_yaml("- match: {}\n  providers: [slack]\n  mod: fanout\n");
         assert!(typo.is_err());
     }
 
@@ -767,13 +767,13 @@ mod tests {
     #[test]
     fn unknown_match_key_is_rejected() {
         let typo: Result<Vec<Route>, _> =
-            serde_yaml::from_str("- match: {enviroment: prod}\n  providers: [slack]\n");
+            crate::config::from_yaml("- match: {enviroment: prod}\n  providers: [slack]\n");
         assert!(typo.is_err());
     }
 
     #[test]
     fn providers_any_severity_ignores_only_severity() {
-        let routes: Vec<Route> = serde_yaml::from_str(
+        let routes: Vec<Route> = crate::config::from_yaml(
             "- match: {severity: [critical], environment: prod}\n  providers: [pagerduty, slack]\n\
              - match: {severity: [warning]}\n  providers: [slack, opsgenie]\n\
              - match: {environment: dev}\n  providers: [teams]\n",

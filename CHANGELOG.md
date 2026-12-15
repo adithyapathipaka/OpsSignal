@@ -13,6 +13,24 @@ The Python packages use PEP 440 spelling for the same version, so
 Changes merged to `main` that are not in a release yet. They will ship in
 the next tag.
 
+### Security
+
+- **YAML parser replaced:** config files are now read with
+  [`serde-saphyr`](https://crates.io/crates/serde-saphyr), a maintained
+  pure-Rust parser, instead of the deprecated `serde_yaml` and its C-to-Rust
+  `unsafe-libyaml` port (RUSTSEC-2024-0449, no longer ignored in
+  `deny.toml`). Files mean the same thing as before: `yes`/`no`/`on`/`off`
+  and `017` stay strings, `<<` is not a merge key, duplicate keys and unknown
+  `!tags` are errors, and `${VAR}` and secret placeholders work as before.
+  Parse errors give a line and column but never quote the file, which may
+  hold an inline token.
+- **Dependency security updates** for advisories published since
+  `1.0.0-beta.3`: `rusqlite` 0.31 -> 0.41, which bundles SQLite 3.54
+  (CVE-2026-119375, RUSTSEC-2026-0459), and `lettre` 0.11.26 (SMTP command
+  and header injection, STARTTLS reply injection and DoS fixes). Also
+  updated: `serde_json` 1.0.157, `url` 2.5.9, `quinn-udp` 0.5.16 and
+  `tokio` 1.54. No API or config changes.
+
 ## [1.0.0-beta.3] - 2026-11-02
 
 Third beta: close the loop on an alert, batch noisy runs into one message,
