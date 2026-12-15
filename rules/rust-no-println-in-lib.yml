@@ -11,5 +11,5 @@ rule:
 # console provider whose job is to write to stdout.
 files:
   - "crates/core/**"
-ignoreFiles:
+ignores:
   - "crates/core/src/providers/console.rs"
