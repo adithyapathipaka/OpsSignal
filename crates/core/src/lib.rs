@@ -10,6 +10,7 @@ mod inflight;
 mod lifecycle;
 pub mod providers;
 mod reload;
+pub mod replay;
 pub mod routing;
 pub mod secrets;
 pub mod signal;
@@ -35,6 +36,7 @@ use providers::{
     pagerduty::PagerDutyProvider, slack::SlackProvider, teams::TeamsProvider,
     webhook::WebhookProvider,
 };
+use replay::{Claimed, ReplayOptions, ReplayReport, ReplayStore};
 use routing::{DeliveryPlan, RoutingConfig};
 use signal::{Signal, SignalError, SignalInput};
 use sink::{SignalSink, SqliteSink};
@@ -46,6 +48,7 @@ use throttle::{Admission, Throttle};
 
 /// What a digest send needs from its client, owned, so the send can
 /// run on the client's runtime after the caller has moved on.
+#[derive(Clone)]
 struct GroupSender {
     sink: Arc<dyn SignalSink>,
     pipeline: SharedPipeline,
@@ -216,7 +219,24 @@ pub struct SignalClient {
     in_flight: Arc<InFlight>,
     /// Signals held by routes that set `group_by` or `group_wait`.
     groups: Arc<Groups>,
+    /// Claims on signals being replayed. `None` if its table could not
+    /// be opened; [`SignalClient::replay`] then fails.
+    replays: Option<Arc<ReplayStore>>,
     pub runtime: tokio::runtime::Runtime,
+}
+
+/// The client's shared state, owned, for work that runs on its runtime
+/// after the caller has moved on: a replay started with the client, and
+/// the group timers it starts.
+#[derive(Clone)]
+struct Parts {
+    sink: Arc<dyn SignalSink>,
+    pipeline: SharedPipeline,
+    throttle: Option<Arc<Throttle>>,
+    alerts: Option<Arc<AlertBook>>,
+    groups: Arc<Groups>,
+    replays: Option<Arc<ReplayStore>>,
+    handle: tokio::runtime::Handle,
 }
 
 impl SignalClient {
@@ -294,16 +314,83 @@ impl SignalClient {
                 None
             }
         };
+        let replays = match ReplayStore::open(&config.storage.path) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(e) => {
+                tracing::error!("{e}; replay is off");
+                None
+            }
+        };
         let in_flight: Arc<InFlight> = Arc::default();
-        Ok(SignalClient {
+        let client = SignalClient {
             sink,
             pipeline: Arc::new(RwLock::new(Arc::new(Pipeline::from_config(config)))),
             throttle,
             alerts,
             groups: Arc::new(Groups::new(Arc::clone(&in_flight))),
             in_flight,
+            replays,
             runtime,
-        })
+        };
+        if config.storage.replay.on_start {
+            client.replay_in_background(config.storage.replay.options());
+        }
+        Ok(client)
+    }
+
+    fn parts(&self) -> Parts {
+        Parts {
+            sink: Arc::clone(&self.sink),
+            pipeline: Arc::clone(&self.pipeline),
+            throttle: self.throttle.clone(),
+            alerts: self.alerts.clone(),
+            groups: Arc::clone(&self.groups),
+            replays: self.replays.clone(),
+            handle: self.runtime.handle().clone(),
+        }
+    }
+
+    /// Delivers the signals that a process sharing this client's SQLite
+    /// file left unfinished when it crashed or was killed: stored as
+    /// `pending`, or as `grouped` with a digest that never went out (and
+    /// with `opts.include_failed`, `failed` or `partial` too). Waits up
+    /// to `timeout`; signals not reached by then are left for the next
+    /// replay.
+    ///
+    /// Each signal goes through the routes in effect now, minus the
+    /// providers that already delivered it, so nobody gets it twice.
+    /// Its first admission under `dedup` and `rate_limit` stands, but a
+    /// signal whose incident was sent again later, or resolved later, is
+    /// skipped. An `acknowledge` or `resolve` goes to the providers
+    /// holding the alert, as when it was sent. Processes that share the
+    /// file can replay at once: each signal is claimed by one of them.
+    ///
+    /// Added in v1.0.0-beta.4.
+    pub fn replay(
+        &self,
+        opts: &ReplayOptions,
+        timeout: Duration,
+    ) -> Result<ReplayReport, SignalError> {
+        self.runtime
+            .block_on(replay_all(self.parts(), opts.clone(), Some(timeout)))
+    }
+
+    /// [`SignalClient::replay`] on the client's runtime, without
+    /// waiting. [`SignalClient::flush`] and dropping the client wait for
+    /// it like any delivery. What `storage.replay.on_start` runs.
+    pub fn replay_in_background(&self, opts: ReplayOptions) {
+        let guard = self.in_flight.start();
+        let parts = self.parts();
+        self.runtime.spawn(async move {
+            let _guard = guard;
+            match replay_all(parts, opts, None).await {
+                Ok(report) if !report.replayed.is_empty() => {
+                    tracing::info!("replayed {} unfinished signal(s)", report.replayed.len())
+                }
+                Ok(_) => {}
+                Err(e) => tracing::error!("replay failed: {e}"),
+            }
+        });
     }
 
     /// The routing rules and providers currently in effect.
@@ -422,45 +509,12 @@ impl SignalClient {
         admission: &mut Admission,
         owns_row: bool,
     ) {
-        for (index, _) in &plan.grouped {
-            let Some(route) = pipeline.routing.routes.get(*index) else {
-                continue;
-            };
-            let member = Member {
-                signal: signal.clone(),
-                admission: admission.split_off(route),
-                owns_row,
-            };
-            match self.groups.add(route, member) {
-                Added::Joined => {}
-                Added::Full(closed) => {
-                    self.spawn_group(closed);
-                }
-                Added::Opened { key, seq, wait } => {
-                    let groups = Arc::clone(&self.groups);
-                    let sender = self.group_sender();
-                    self.runtime.spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        if let Some(closed) = groups.take(&key, seq) {
-                            sender.send(closed).await;
-                        }
-                    });
-                }
-            }
-        }
+        self.parts()
+            .hold(pipeline, plan, signal, admission, owns_row);
     }
 
     fn spawn_group(&self, closed: Closed) -> tokio::task::JoinHandle<DeliveryResult> {
-        let sender = self.group_sender();
-        self.runtime.spawn(async move { sender.send(closed).await })
-    }
-
-    fn group_sender(&self) -> GroupSender {
-        GroupSender {
-            sink: Arc::clone(&self.sink),
-            pipeline: Arc::clone(&self.pipeline),
-            throttle: self.throttle.clone(),
-        }
+        self.parts().spawn_group(closed)
     }
 
     /// Blocking, bounded by timeout. Caller gets a definitive result.
@@ -567,6 +621,59 @@ impl SignalClient {
             plan,
             admission: Admission::default(),
             prior_refs,
+        }
+    }
+}
+
+impl Parts {
+    /// Adds `signal` to a group of each grouped route in `plan`, and
+    /// starts the timer of any group it opens.
+    fn hold(
+        &self,
+        pipeline: &Pipeline,
+        plan: &DeliveryPlan,
+        signal: &Signal,
+        admission: &mut Admission,
+        owns_row: bool,
+    ) {
+        for (index, _) in &plan.grouped {
+            let Some(route) = pipeline.routing.routes.get(*index) else {
+                continue;
+            };
+            let member = Member {
+                signal: signal.clone(),
+                admission: admission.split_off(route),
+                owns_row,
+            };
+            match self.groups.add(route, member) {
+                Added::Joined => {}
+                Added::Full(closed) => {
+                    self.spawn_group(closed);
+                }
+                Added::Opened { key, seq, wait } => {
+                    let groups = Arc::clone(&self.groups);
+                    let sender = self.group_sender();
+                    self.handle.spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        if let Some(closed) = groups.take(&key, seq) {
+                            sender.send(closed).await;
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    fn spawn_group(&self, closed: Closed) -> tokio::task::JoinHandle<DeliveryResult> {
+        let sender = self.group_sender();
+        self.handle.spawn(async move { sender.send(closed).await })
+    }
+
+    fn group_sender(&self) -> GroupSender {
+        GroupSender {
+            sink: Arc::clone(&self.sink),
+            pipeline: Arc::clone(&self.pipeline),
+            throttle: self.throttle.clone(),
         }
     }
 }
@@ -730,6 +837,182 @@ impl GroupSender {
         }
         result
     }
+}
+
+/// Claims the unfinished signals [`SignalClient::replay`] describes and
+/// replays them one at a time, oldest first, so an alert goes out
+/// before the `resolve` that follows it. Claims left when `timeout`
+/// runs out are handed back for the next replay.
+async fn replay_all(
+    parts: Parts,
+    opts: ReplayOptions,
+    timeout: Option<Duration>,
+) -> Result<ReplayReport, SignalError> {
+    let store = parts
+        .replays
+        .clone()
+        .ok_or_else(|| SignalError::Sink("replay store is not available".to_string()))?;
+    let pipeline = current(&parts.pipeline);
+    let longest_wait = pipeline
+        .routing
+        .routes
+        .iter()
+        .filter_map(|r| r.group_window())
+        .max()
+        .unwrap_or_default();
+    let (claimed, too_old) = store.claim(&opts, longest_wait, throttle::now_ms())?;
+    let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
+    let mut report = ReplayReport {
+        replayed: Vec::with_capacity(claimed.len()),
+        too_old,
+    };
+    for item in claimed {
+        let left = deadline.map(|d| d.saturating_duration_since(tokio::time::Instant::now()));
+        if left == Some(Duration::ZERO) {
+            store.release(&item.signal);
+            continue;
+        }
+        report
+            .replayed
+            .push(replay_one(&parts, &store, &pipeline, item, left).await);
+    }
+    Ok(report)
+}
+
+/// Replays one claimed signal and stores its new outcome.
+async fn replay_one(
+    parts: &Parts,
+    store: &ReplayStore,
+    pipeline: &Pipeline,
+    claimed: Claimed,
+    left: Option<Duration>,
+) -> SendReport {
+    let Claimed { signal, status } = claimed;
+    let sink = parts.sink.as_ref();
+    let finish = |result: DeliveryResult| {
+        if let Err(e) = sink.complete(&signal, &result) {
+            tracing::error!("sink write failed: {e}");
+        }
+        SendReport {
+            signal_id: signal.id,
+            dedup_key: signal.dedup_key.clone(),
+            result,
+        }
+    };
+    let ended = |status, line: String| DeliveryResult {
+        status,
+        error: Some(line.clone()),
+        suppressed: if status == DeliveryStatus::Skipped {
+            vec![line]
+        } else {
+            Vec::new()
+        },
+        ..DeliveryResult::pending()
+    };
+
+    // A digest's route isn't stored, so it can't be planned again. Its
+    // members are still `grouped` and are replayed into a new one.
+    if replay::is_digest(&signal) {
+        return finish(ended(
+            DeliveryStatus::Failed,
+            "digest interrupted before its outcome was saved; its members are replayed instead"
+                .to_string(),
+        ));
+    }
+    if !signal.action.is_lifecycle() {
+        if let Some(at) = store.resolved_after(&signal) {
+            return finish(ended(
+                DeliveryStatus::Skipped,
+                format!("not replayed: the incident was resolved at {at}"),
+            ));
+        }
+    }
+
+    let (mut plan, mut admission, prior_refs) = if signal.action.is_lifecycle() {
+        let open = match &parts.alerts {
+            Some(alerts) => alerts.open_alerts(signal.dedup_key.as_deref().unwrap_or_default()),
+            None => Vec::new(),
+        };
+        let plan = lifecycle_plan(pipeline, &signal, &open);
+        let refs: HashMap<String, String> = open
+            .into_iter()
+            .filter_map(|a| Some((a.provider, a.alert_ref?)))
+            .collect();
+        (plan, Admission::default(), refs)
+    } else {
+        let mut admission = Admission::default();
+        let released = status == DeliveryStatus::Failed.to_string();
+        let now = throttle::now_ms();
+        let plan = pipeline
+            .routing
+            .plan_with(&signal, |route| match &parts.throttle {
+                Some(t) => t.readmit(route, &signal, released, now, &mut admission),
+                None => Ok(()),
+            });
+        (plan, admission, HashMap::new())
+    };
+    for line in &plan.suppressed {
+        tracing::info!("replay of signal {} held back on {line}", signal.id);
+    }
+
+    // Nobody gets the signal twice: a target with a provider that
+    // already delivered it is done.
+    let already = store.delivered(&signal);
+    let had_targets = !plan.targets.is_empty();
+    plan.targets
+        .retain(|chain| !chain.iter().any(|name| already.contains(name)));
+    // Its digest never went out if the row was left pending or grouped,
+    // or if a failure was the digest's own (no route sent it directly).
+    // Otherwise the digest's outcome is unknown, so don't send it twice.
+    let digest_lost = status == DeliveryStatus::Pending.to_string()
+        || status == DeliveryStatus::Grouped.to_string()
+        || !had_targets;
+    if !digest_lost {
+        plan.grouped.clear();
+    }
+
+    let mut already: Vec<String> = already.into_iter().collect();
+    already.sort();
+    if plan.targets.is_empty() {
+        if plan.grouped.is_empty() && !already.is_empty() {
+            return finish(DeliveryResult {
+                status: DeliveryStatus::Delivered,
+                provider: Some(already.join(",")),
+                ..DeliveryResult::pending()
+            });
+        }
+        let report = finish(summarize(&plan, &[], None));
+        parts.hold(pipeline, &plan, &signal, &mut admission, true);
+        return report;
+    }
+    parts.hold(pipeline, &plan, &signal, &mut admission, false);
+
+    let tracker = Tracker::new(&signal, sink, prior_refs);
+    let delivery = deliver(&tracker, &plan, &pipeline.providers);
+    let mut result = match left {
+        Some(left) => match tokio::time::timeout(left, delivery).await {
+            Ok(result) => result,
+            Err(_) => summarize(
+                &plan,
+                &tracker.outcomes(),
+                Some(&format!("timed out after {left:?}")),
+            ),
+        },
+        None => delivery.await,
+    };
+    settle(parts.throttle.as_deref(), &admission, &result);
+    if let Some(alerts) = &parts.alerts {
+        alerts.record(&signal, &result, &tracker.refs());
+    }
+    // The providers that had it before the crash count too.
+    if !already.is_empty() {
+        if result.status == DeliveryStatus::Failed {
+            result.status = DeliveryStatus::Partial;
+        }
+        already.extend(result.provider.take());
+        result.provider = Some(already.join(","));
+    }
+    finish(result)
 }
 
 fn build_runtime() -> Result<tokio::runtime::Runtime, SignalError> {
@@ -1532,6 +1815,7 @@ mod tests {
             alerts: Some(Arc::new(AlertBook::open(db).expect("open alerts"))),
             groups: Arc::new(Groups::new(Arc::clone(&in_flight))),
             in_flight,
+            replays: Some(Arc::new(ReplayStore::open(db).expect("open replays"))),
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .enable_all()
@@ -2509,6 +2793,357 @@ mod tests {
         client.notify_async(run_input("r1", 1));
         drop(client);
         assert_eq!(slack.titles(), vec!["test 0 failed (+1 more)".to_string()]);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    // ---- replay ----
+
+    /// A signal as a process that died mid-delivery left it: stored
+    /// `pending`, `minutes` ago.
+    fn left_pending(db: &str, input: SignalInput, minutes: i64) -> Signal {
+        let mut signal = Signal::from_input(input);
+        signal.timestamp -= chrono::Duration::minutes(minutes);
+        SqliteSink::open(db)
+            .expect("sink")
+            .record(&signal)
+            .expect("record");
+        signal
+    }
+
+    fn stored_status(db: &str, id: uuid::Uuid) -> String {
+        rusqlite::Connection::open(db)
+            .expect("reopen")
+            .query_row(
+                "SELECT delivery_status FROM signals WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .expect("row")
+    }
+
+    fn replay_now(client: &SignalClient) -> replay::ReplayReport {
+        client
+            .replay(&ReplayOptions::default(), Duration::from_secs(10))
+            .expect("replay")
+    }
+
+    #[test]
+    fn replay_delivers_a_signal_a_crashed_process_left_pending() {
+        let db = temp_db();
+        let signal = left_pending(&db, input(Severity::Error), 10);
+        let slack = FlakyProvider::new("slack", 0);
+        let client = client_with(vec![slack.clone()], &["slack"], &db);
+
+        let report = replay_now(&client);
+        assert_eq!(report.replayed.len(), 1);
+        assert_eq!(report.replayed[0].signal_id, signal.id);
+        assert_eq!(report.replayed[0].result.status, DeliveryStatus::Delivered);
+        assert_eq!(slack.calls(), 1);
+        assert_eq!(stored_status(&db, signal.id), "delivered");
+
+        assert!(replay_now(&client).replayed.is_empty(), "nothing left");
+        assert_eq!(slack.calls(), 1);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_leaves_signals_a_live_process_may_still_be_sending() {
+        let db = temp_db();
+        let signal = left_pending(&db, input(Severity::Error), 1);
+        let slack = FlakyProvider::new("slack", 0);
+        let client = client_with(vec![slack.clone()], &["slack"], &db);
+
+        assert!(replay_now(&client).replayed.is_empty());
+        assert_eq!(slack.calls(), 0);
+        assert_eq!(stored_status(&db, signal.id), "pending");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_skips_providers_that_already_delivered() {
+        let db = temp_db();
+        let signal = left_pending(&db, input(Severity::Error), 10);
+        SqliteSink::open(&db)
+            .expect("sink")
+            .provider_outcome(
+                &signal,
+                &ProviderOutcome {
+                    provider: "slack".into(),
+                    status: DeliveryStatus::Delivered,
+                    error: None,
+                    attempts: 1,
+                },
+            )
+            .expect("outcome");
+        let slack = FlakyProvider::new("slack", 0);
+        let pd = FlakyProvider::new("pagerduty", 0);
+        let client = client_with_routing(
+            vec![slack.clone(), pd.clone()],
+            fanout_to(&["slack", "pagerduty"]),
+            &db,
+        );
+
+        let report = replay_now(&client);
+        let result = &report.replayed[0].result;
+        assert_eq!(result.status, DeliveryStatus::Delivered);
+        assert_eq!(result.provider.as_deref(), Some("slack,pagerduty"));
+        assert_eq!((slack.calls(), pd.calls()), (0, 1));
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_by_two_processes_sends_each_signal_once() {
+        let db = temp_db();
+        for _ in 0..5 {
+            left_pending(&db, input(Severity::Error), 10);
+        }
+        let slack = FlakyProvider::new("slack", 0);
+        let a = client_with(vec![slack.clone()], &["slack"], &db);
+        let b = client_with(vec![slack.clone()], &["slack"], &db);
+
+        let (ra, rb) = std::thread::scope(|s| {
+            let ta = s.spawn(|| replay_now(&a));
+            let tb = s.spawn(|| replay_now(&b));
+            (ta.join().expect("a"), tb.join().expect("b"))
+        });
+        assert_eq!(ra.replayed.len() + rb.replayed.len(), 5);
+        assert_eq!(slack.calls(), 5);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// Records the admission `signal` got when it was raised.
+    fn admitted_when_raised(db: &str, route: &routing::Route, signal: &Signal) {
+        Throttle::open(db)
+            .expect("throttle")
+            .admit(
+                route,
+                signal,
+                signal.timestamp.timestamp_millis(),
+                &mut Admission::default(),
+            )
+            .expect("admitted");
+    }
+
+    fn throttle_rows(db: &str) -> i64 {
+        rusqlite::Connection::open(db)
+            .expect("reopen")
+            .query_row("SELECT COUNT(*) FROM throttle", [], |r| r.get(0))
+            .expect("count")
+    }
+
+    #[test]
+    fn replay_keeps_the_first_admission_without_counting_it_again() {
+        let db = temp_db();
+        let routing = deduped(&["pagerduty"], routing::DeliveryMode::Failover);
+        let signal = left_pending(&db, input(Severity::Error), 6);
+        admitted_when_raised(&db, &routing.routes[0], &signal);
+        let pd = FlakyProvider::new("pagerduty", 0);
+        let client = client_with_routing(vec![pd.clone()], routing, &db);
+
+        let report = replay_now(&client);
+        assert_eq!(report.replayed[0].result.status, DeliveryStatus::Delivered);
+        assert_eq!(pd.calls(), 1);
+        assert_eq!(throttle_rows(&db), 1, "not counted twice");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_holds_back_an_incident_that_was_sent_again_later() {
+        let db = temp_db();
+        let routing = deduped(&["pagerduty"], routing::DeliveryMode::Failover);
+        let first = left_pending(&db, input(Severity::Error), 20);
+        admitted_when_raised(&db, &routing.routes[0], &first);
+        let pd = FlakyProvider::new("pagerduty", 0);
+        let client = client_with_routing(vec![pd.clone()], routing, &db);
+        // A retry of the same task, 14 minutes later, after the window.
+        let mut again = Signal::from_input(input(Severity::Error));
+        again.timestamp -= chrono::Duration::minutes(6);
+        admitted_when_raised(&db, &client.pipeline().routing.routes[0], &again);
+
+        let report = replay_now(&client);
+        let result = &report.replayed[0].result;
+        assert_eq!(result.status, DeliveryStatus::Skipped);
+        assert!(result.suppressed[0].contains("sent again"), "{result:?}");
+        assert_eq!(pd.calls(), 0);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_skips_an_alert_resolved_after_it_was_raised() {
+        let db = temp_db();
+        let alert = left_pending(&db, input(Severity::Error), 20);
+        let mut resolve = Signal::from_input(SignalInput {
+            dedup_key: alert.dedup_key.clone(),
+            action: signal::Action::Resolve,
+            ..input(Severity::Error)
+        });
+        resolve.timestamp -= chrono::Duration::minutes(15);
+        let delivered = DeliveryResult {
+            status: DeliveryStatus::Delivered,
+            ..DeliveryResult::pending()
+        };
+        SqliteSink::open(&db)
+            .expect("sink")
+            .complete(&resolve, &delivered)
+            .expect("store resolve");
+        let slack = FlakyProvider::new("slack", 0);
+        let client = client_with(vec![slack.clone()], &["slack"], &db);
+
+        let report = replay_now(&client);
+        assert_eq!(report.replayed[0].result.status, DeliveryStatus::Skipped);
+        assert_eq!(slack.calls(), 0);
+        assert_eq!(stored_status(&db, alert.id), "skipped");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replayed_resolve_goes_to_the_provider_holding_the_alert() {
+        let db = temp_db();
+        let slack = LifecycleProvider::new("slack", false);
+        let client = client_with(vec![slack.clone()], &["slack"], &db);
+        let raised = client
+            .send(
+                SignalInput {
+                    dedup_key: Some("airflow:etl.load".into()),
+                    ..input(Severity::Error)
+                },
+                Duration::from_secs(5),
+            )
+            .expect("raise");
+        left_pending(
+            &db,
+            SignalInput {
+                dedup_key: raised.dedup_key.clone(),
+                ..lifecycle_input(signal::Action::Resolve)
+            },
+            10,
+        );
+
+        let report = replay_now(&client);
+        assert_eq!(report.replayed[0].result.status, DeliveryStatus::Delivered);
+        assert_eq!(
+            slack.calls().last(),
+            Some(&(signal::Action::Resolve, Some("slack-ref".to_string())))
+        );
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_regroups_members_whose_digest_never_went_out() {
+        let db = temp_db();
+        let sink = SqliteSink::open(&db).expect("sink");
+        let held = DeliveryResult {
+            status: DeliveryStatus::Grouped,
+            ..DeliveryResult::pending()
+        };
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let mut member = Signal::from_input(run_input("42", i));
+            member.timestamp -= chrono::Duration::minutes(10);
+            sink.complete(&member, &held).expect("grouped");
+            ids.push(member.id);
+        }
+        let slack = Arc::new(Capture::default());
+        let client = client_with_routing(
+            vec![slack.clone()],
+            RoutingConfig {
+                routes: vec![grouped(&["slack"], &["run_id"], Duration::from_secs(60))],
+            },
+            &db,
+        );
+
+        let report = replay_now(&client);
+        assert_eq!(report.replayed.len(), 2);
+        assert!(report
+            .replayed
+            .iter()
+            .all(|r| r.result.status == DeliveryStatus::Grouped));
+        let digests = client.flush_groups(Duration::from_secs(5));
+        assert_eq!(digests.len(), 1);
+        assert_eq!(slack.titles(), ["test 0 failed (+1 more)"]);
+        for id in ids {
+            assert_eq!(stored_status(&db, id), "delivered");
+        }
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn an_interrupted_digest_is_closed_not_resent() {
+        let db = temp_db();
+        let mut digest = Signal::from_input(SignalInput {
+            dedup_key: Some("digest:abc".into()),
+            metadata: Some(serde_json::json!({"digest": {"count": 2}})),
+            ..input(Severity::Error)
+        });
+        digest.timestamp -= chrono::Duration::minutes(10);
+        SqliteSink::open(&db)
+            .expect("sink")
+            .record(&digest)
+            .expect("record");
+        let slack = FlakyProvider::new("slack", 0);
+        let client = client_with(vec![slack.clone()], &["slack"], &db);
+
+        let report = replay_now(&client);
+        assert_eq!(report.replayed[0].result.status, DeliveryStatus::Failed);
+        assert_eq!(slack.calls(), 0);
+        assert_eq!(stored_status(&db, digest.id), "failed");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn failed_signals_are_retried_only_when_asked() {
+        let db = temp_db();
+        let mut signal = Signal::from_input(input(Severity::Error));
+        signal.timestamp -= chrono::Duration::minutes(10);
+        let failed = DeliveryResult {
+            status: DeliveryStatus::Failed,
+            ..DeliveryResult::pending()
+        };
+        SqliteSink::open(&db)
+            .expect("sink")
+            .complete(&signal, &failed)
+            .expect("failed");
+        let slack = FlakyProvider::new("slack", 0);
+        let client = client_with(vec![slack.clone()], &["slack"], &db);
+
+        assert!(replay_now(&client).replayed.is_empty());
+        let report = client
+            .replay(
+                &ReplayOptions {
+                    include_failed: true,
+                    ..ReplayOptions::default()
+                },
+                Duration::from_secs(10),
+            )
+            .expect("replay");
+        assert_eq!(report.replayed[0].result.status, DeliveryStatus::Delivered);
+        assert_eq!(slack.calls(), 1);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn a_new_client_replays_in_the_background_by_default() {
+        let db = temp_db();
+        let signal = left_pending(&db, input(Severity::Error), 10);
+        let config = Config::from_yaml_str(&format!("storage:\n  path: {db}\n")).expect("config");
+        assert!(config.storage.replay.on_start);
+        let client = SignalClient::from_config(&config).expect("client");
+        assert!(client.flush(Duration::from_secs(10)));
+        assert_eq!(stored_status(&db, signal.id), "delivered");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn replay_on_start_can_be_turned_off() {
+        let db = temp_db();
+        let signal = left_pending(&db, input(Severity::Error), 10);
+        let config = Config::from_yaml_str(&format!(
+            "storage:\n  path: {db}\n  replay:\n    on_start: false\n"
+        ))
+        .expect("config");
+        let client = SignalClient::from_config(&config).expect("client");
+        assert!(client.flush(Duration::from_secs(10)));
+        assert_eq!(stored_status(&db, signal.id), "pending");
         let _ = std::fs::remove_file(&db);
     }
 }

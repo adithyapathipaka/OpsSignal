@@ -37,6 +37,7 @@ nav:
   - Providers: providers.md
   - Message templates: templates.md
   - Acknowledge and resolve: lifecycle.md
+  - Replay after a crash: replay.md
   - Kubernetes: kubernetes.md
   - CLI: cli.md
   - Architecture: ARCHITECTURE.md
@@ -65,6 +66,8 @@ markdown_extensions:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
 
 validation:
   links:

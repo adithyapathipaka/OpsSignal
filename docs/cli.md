@@ -103,6 +103,29 @@ The command waits for delivery like `notify` and uses the same exit codes.
 When there is no open alert to act on and no route to PagerDuty or Opsgenie,
 nothing is sent: stderr shows `skipped: ...` and the exit code is `0`.
 
+## `opssignal replay`
+
+!!! info "Added in v1.0.0-beta.4"
+    Deliver the signals a crashed or killed process left unfinished. See
+    [Replay after a crash](replay.md).
+
+```bash
+opssignal replay
+opssignal replay --failed --older-than 10m --max-age 6h
+```
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--older-than` | `5m` | Only signals stored at least this long ago, so deliveries still running elsewhere are left alone. |
+| `--max-age` | `1d` | Leave signals stored longer ago than this. |
+| `--failed` | off | Also retry signals whose delivery failed or was partial, to the providers that failed. |
+| `--limit` | `100` | At most this many signals per run, oldest first. |
+
+It runs for up to two minutes, sends the digests of any groups it refilled,
+and prints `replayed N signal(s)` to stderr. Safe to run from cron on every
+host that shares the SQLite file. Exit codes are as for `notify`: `1` if any
+replayed signal failed again.
+
 ## Exit codes
 
 | Code | Meaning |
